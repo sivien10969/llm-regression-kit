@@ -11,7 +11,7 @@ Prompt and model changes often break apparently unrelated cases. This kit turns 
 Requires Node.js 20+.
 
 ```bash
-git clone <repository-url>
+git clone https://github.com/sivien10969/llm-regression-kit.git
 cd llm-regression-kit
 npm test
 npm run example
