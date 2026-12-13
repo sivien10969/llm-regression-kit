@@ -1,0 +1,1 @@
+{"cases":[{"assertions":[],"id":"greeting-exact","passed":true},{"assertions":[],"id":"refund-policy","passed":true},{"assertions":[],"id":"structured-order","passed":true}],"summary":{"failed":0,"passRate":1,"passed":3,"total":3},"version":1}
