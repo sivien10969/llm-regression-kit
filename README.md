@@ -8,7 +8,14 @@ Prompt and model changes often break apparently unrelated cases. This kit turns 
 
 ## Quickstart
 
-Requires Node.js 20+.
+Requires Node.js 20+. Published on npm as `llm-regression-kit`:
+
+```bash
+npm install llm-regression-kit
+npx llm-regression-kit cases.jsonl --baseline baseline.json --md report.md
+```
+
+Or install from source:
 
 ```bash
 git clone https://github.com/sivien10969/llm-regression-kit.git
