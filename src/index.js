@@ -6,6 +6,10 @@ const SUPPORTED_ASSERTIONS = new Set([
   "max_latency",
   "max_cost",
   "min_score",
+  "served_model_equals",
+  "served_matches_requested",
+  "billed_matches_served",
+  "model_receipt_complete",
 ]);
 
 function isPlainObject(value) {
@@ -100,6 +104,48 @@ function result(type, passed, message, expected, actual) {
   return { type, passed, message, expected, actual };
 }
 
+function stringField(testCase, names) {
+  for (const name of names) {
+    if (typeof testCase[name] === "string" && testCase[name].trim()) {
+      return testCase[name].trim();
+    }
+  }
+  return undefined;
+}
+
+// Model-identity receipt: what you asked for, what actually served the
+// request, and what you were billed for. Gateways and routers can silently
+// substitute a cheaper model; a recorded case should be able to prove which
+// model produced its output. Missing fields never count as a pass.
+export function modelReceipt(testCase) {
+  const requested = stringField(testCase, ["requested_model", "requestedModel"]);
+  const served = stringField(testCase, [
+    "served_model",
+    "servedModel",
+    "response_model",
+    "responseModel",
+  ]);
+  const billed = stringField(testCase, ["billed_model", "billedModel"]);
+  const recordedAt = stringField(testCase, ["recorded_at", "recordedAt", "timestamp"]);
+  if (!requested && !served && !billed && !recordedAt) return undefined;
+  return {
+    requested: requested ?? null,
+    served: served ?? null,
+    billed: billed ?? null,
+    recordedAt: recordedAt ?? null,
+    mismatch: Boolean(requested && served && requested !== served),
+    billedMismatch: Boolean(billed && served && billed !== served),
+  };
+}
+
+function aliasSet(assertion) {
+  if (assertion.aliases === undefined) return new Set();
+  if (!Array.isArray(assertion.aliases) || assertion.aliases.some((a) => typeof a !== "string")) {
+    throw new TypeError("aliases must be an array of model id strings");
+  }
+  return new Set(assertion.aliases.map((a) => a.trim()));
+}
+
 export function evaluateAssertion(testCase, assertion) {
   if (!isPlainObject(assertion) || !SUPPORTED_ASSERTIONS.has(assertion.type)) {
     throw new TypeError(`Unsupported assertion type: ${assertion?.type ?? "<missing>"}`);
@@ -178,6 +224,70 @@ export function evaluateAssertion(testCase, assertion) {
         actual,
       );
     }
+    case "served_model_equals": {
+      if (typeof expected !== "string" || !expected.trim()) {
+        throw new TypeError("served_model_equals requires a model id in value/expected");
+      }
+      const served = modelReceipt(testCase)?.served ?? undefined;
+      const passed = served === expected.trim() || aliasSet(assertion).has(served);
+      return result(
+        assertion.type,
+        passed,
+        served === undefined
+          ? "served_model is missing; cannot prove which model produced this output"
+          : `served model ${served} ${passed ? "matches" : "does not match"} ${expected.trim()}`,
+        expected.trim(),
+        served,
+      );
+    }
+    case "served_matches_requested": {
+      const receipt = modelReceipt(testCase);
+      const requested = receipt?.requested ?? undefined;
+      const served = receipt?.served ?? undefined;
+      const passed = Boolean(
+        requested && served && (requested === served || aliasSet(assertion).has(served)),
+      );
+      const message =
+        !requested || !served
+          ? `model receipt incomplete: requested_model=${requested ?? "missing"}, served_model=${served ?? "missing"}`
+          : passed
+            ? `served model ${served} matches requested ${requested}`
+            : `served model ${served} does not match requested ${requested} (silent substitution?)`;
+      return result(assertion.type, passed, message, requested, served);
+    }
+    case "billed_matches_served": {
+      const receipt = modelReceipt(testCase);
+      const billed = receipt?.billed ?? undefined;
+      const served = receipt?.served ?? undefined;
+      const passed = Boolean(billed && served && billed === served);
+      const message =
+        !billed || !served
+          ? `model receipt incomplete: billed_model=${billed ?? "missing"}, served_model=${served ?? "missing"}`
+          : passed
+            ? `billed model ${billed} matches served model`
+            : `billed for ${billed} but served by ${served}`;
+      return result(assertion.type, passed, message, served, billed);
+    }
+    case "model_receipt_complete": {
+      const receipt = modelReceipt(testCase);
+      const missing = [];
+      if (!receipt?.requested) missing.push("requested_model");
+      if (!receipt?.served) missing.push("served_model");
+      const recordedAt = receipt?.recordedAt ?? undefined;
+      if (!recordedAt || Number.isNaN(Date.parse(recordedAt))) {
+        missing.push("recorded_at (parseable timestamp)");
+      }
+      const passed = missing.length === 0;
+      return result(
+        assertion.type,
+        passed,
+        passed
+          ? "model receipt complete: requested, served, and recorded_at present"
+          : `model receipt missing ${missing.join(", ")}`,
+        "requested_model + served_model + recorded_at",
+        receipt ?? null,
+      );
+    }
     default:
       throw new TypeError(`Unsupported assertion type: ${assertion.type}`);
   }
@@ -191,27 +301,37 @@ export function evaluateCase(testCase, index = 0) {
   }
 
   const assertions = testCase.assertions.map((assertion) => evaluateAssertion(testCase, assertion));
-  return {
+  const evaluated = {
     id: String(testCase.id ?? `case-${index + 1}`),
     passed: assertions.every((assertion) => assertion.passed),
     assertions,
   };
+  const receipt = modelReceipt(testCase);
+  if (receipt) evaluated.modelReceipt = receipt;
+  return evaluated;
 }
 
 export function evaluateCases(cases) {
   if (!Array.isArray(cases)) throw new TypeError("cases must be an array");
   const evaluated = cases.map((testCase, index) => evaluateCase(testCase, index));
   const passed = evaluated.filter((testCase) => testCase.passed).length;
-  return {
-    version: 1,
-    summary: {
-      total: evaluated.length,
-      passed,
-      failed: evaluated.length - passed,
-      passRate: evaluated.length === 0 ? 1 : passed / evaluated.length,
-    },
-    cases: evaluated,
+  const receipts = evaluated.filter((testCase) => testCase.modelReceipt);
+  const summary = {
+    total: evaluated.length,
+    passed,
+    failed: evaluated.length - passed,
+    passRate: evaluated.length === 0 ? 1 : passed / evaluated.length,
   };
+  if (receipts.length > 0) {
+    summary.identity = {
+      withReceipt: receipts.length,
+      mismatches: receipts.filter((testCase) => testCase.modelReceipt.mismatch).length,
+      billedMismatches: receipts.filter((testCase) => testCase.modelReceipt.billedMismatch)
+        .length,
+      missingServed: receipts.filter((testCase) => !testCase.modelReceipt.served).length,
+    };
+  }
+  return { version: 1, summary, cases: evaluated };
 }
 
 export function parseCases(text) {
@@ -291,6 +411,29 @@ export function renderMarkdown(report, comparison) {
       `- Pass-rate delta: ${(comparison.passRateDelta * 100).toFixed(1)} percentage points`,
       "",
     );
+  }
+
+  if (summary.identity) {
+    const identity = summary.identity;
+    lines.push(
+      "## Model identity",
+      "",
+      `- Cases with a model receipt: ${identity.withReceipt}/${summary.total}`,
+      `- Requested vs served mismatches: ${identity.mismatches}`,
+      `- Billed vs served mismatches: ${identity.billedMismatches}`,
+      `- Receipts missing served_model: ${identity.missingServed}`,
+      "",
+      "| Case | Requested | Served | Billed |",
+      "| --- | --- | --- | --- |",
+    );
+    for (const testCase of report.cases) {
+      if (!testCase.modelReceipt) continue;
+      const receipt = testCase.modelReceipt;
+      lines.push(
+        `| ${escapeCell(testCase.id)} | ${escapeCell(receipt.requested ?? "-")} | ${escapeCell(receipt.served ?? "-")} | ${escapeCell(receipt.billed ?? "-")} |`,
+      );
+    }
+    lines.push("");
   }
 
   lines.push("## Cases", "", "| Case | Result | Failed assertions |", "| --- | --- | --- |");

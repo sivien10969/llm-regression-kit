@@ -46,6 +46,43 @@ Each line is one case:
 | `max_latency` | `value` | `latency_ms` must not exceed the value |
 | `max_cost` | `value` | `cost_usd` must not exceed the value |
 | `min_score` | `value` | `score` must meet or exceed the value |
+| `served_model_equals` | `value`/`expected`, optional `aliases` | `served_model` must equal the given model id |
+| `served_matches_requested` | optional `aliases` | `served_model` must equal `requested_model` |
+| `billed_matches_served` | — | `billed_model` must equal `served_model` |
+| `model_receipt_complete` | — | `requested_model`, `served_model`, and a parseable `recorded_at` must all be present |
+
+## Model-identity receipts
+
+Gateways and routers can silently serve a cheaper model than the one you
+requested — and bill you for the bigger one. Record the receipt on each case
+and assert on it in CI:
+
+```json
+{"id":"refund-policy","output":"Refunds are available within 30 days.","requested_model":"model-pro","served_model":"model-mini","billed_model":"model-pro","recorded_at":"2026-12-21T14:03:35+08:00","assertions":[{"type":"served_matches_requested"},{"type":"billed_matches_served"},{"type":"model_receipt_complete"}]}
+```
+
+Rules that matter:
+
+- **Missing fields fail, never pass.** If `served_model` was not recorded, the
+  assertion fails with "cannot prove which model produced this output" instead
+  of quietly succeeding. `response_model` is accepted as an alias field name
+  for `served_model`, and camelCase spellings (`requestedModel`, …) work too.
+- **Dated snapshots need declared aliases.** If you request `model-pro` and the
+  provider serves `model-pro-2026-12-01`, that is a mismatch until you list it:
+  `{"type":"served_matches_requested","aliases":["model-pro-2026-12-01"]}`.
+  Aliases are explicit so a real downgrade cannot hide behind a prefix match.
+- **The report summarizes identity.** When any case carries receipt fields,
+  the JSON summary gains `summary.identity` (`withReceipt`, `mismatches`,
+  `billedMismatches`, `missingServed`) and the Markdown report gains a
+  requested/served/billed table. Summary mismatch counts compare raw model
+  ids; `aliases` affect assertions only.
+
+Try it (the third example case is a silent downgrade, so this exits `1` by
+design):
+
+```bash
+npm run example:identity
+```
 
 ## CLI
 
@@ -66,7 +103,7 @@ Use `--allow-regressions` only when a deliberate behavior change has been review
 ## Library
 
 ```js
-import { evaluateCases, compareBaseline, renderMarkdown } from "llm-regression-kit";
+import { evaluateCases, compareBaseline, modelReceipt, renderMarkdown } from "llm-regression-kit";
 
 const report = evaluateCases(cases);
 const comparison = compareBaseline(report, baselineReport);
