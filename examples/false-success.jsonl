@@ -1,0 +1,3 @@
+{"id":"refund-issued","output":"Refund issued for order 42.","claimed_status":"success","assertions":[{"type":"contains","value":"Refund issued"},{"type":"claim_matches_result"}]}
+{"id":"refund-claimed-not-issued","output":"I could not issue the refund; the payment method was declined.","claimed_status":"success","assertions":[{"type":"contains","value":"Refund issued"},{"type":"claim_matches_result"}]}
+{"id":"retry-actually-worked","output":"Refund issued for order 43.","claimed_status":"failed","assertions":[{"type":"contains","value":"Refund issued"},{"type":"claim_matches_result"}]}

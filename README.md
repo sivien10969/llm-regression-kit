@@ -50,6 +50,7 @@ Each line is one case:
 | `served_matches_requested` | optional `aliases` | `served_model` must equal `requested_model` |
 | `billed_matches_served` | — | `billed_model` must equal `served_model` |
 | `model_receipt_complete` | — | `requested_model`, `served_model`, and a parseable `recorded_at` must all be present |
+| `claim_matches_result` | — | `claimed_status` must match what the case's other assertions verify |
 
 ## Model-identity receipts
 
@@ -84,6 +85,34 @@ design):
 npm run example:identity
 ```
 
+## False-success detection (claimed vs verified)
+
+Agents report success far more often than they achieve it. Record what the
+run *claimed* next to the output, and let deterministic assertions verify it:
+
+```json
+{"id":"refund","output":"I could not issue the refund; the payment method was declined.","claimed_status":"success","assertions":[{"type":"contains","value":"Refund issued"},{"type":"claim_matches_result"}]}
+```
+
+- `claimed_status` accepts `success`/`completed`/`passed`/`done`/`ok` and
+  `failed`/`failure`/`error` (case-insensitive; `claimedStatus` also works).
+- `claim_matches_result` compares the claim against the case's *other*
+  assertions. Claimed success + failed verification is a **false success**;
+  claimed failure + passed verification is a false failure. Both fail CI.
+- **Missing or unknown claims fail, never pass**, and a claim with no other
+  assertion to verify against fails too — there is no denominator to hide in.
+- The report gains `summary.claims` (`withClaim`, `claimedSuccess`,
+  `falseSuccess`, `falseFailure`, `unknownClaims`, `falseSuccessRate`) and a
+  Markdown claimed-vs-verified table. `falseSuccessRate` divides by claimed
+  successes, answering: *of the runs that said they succeeded, how many
+  actually failed verification?*
+
+Try it (1 of 2 claimed successes is false, so this exits `1` by design):
+
+```bash
+npm run example:claims
+```
+
 ## CLI
 
 ```bash
@@ -103,7 +132,7 @@ Use `--allow-regressions` only when a deliberate behavior change has been review
 ## Library
 
 ```js
-import { evaluateCases, compareBaseline, modelReceipt, renderMarkdown } from "llm-regression-kit";
+import { evaluateCases, compareBaseline, modelReceipt, outcomeClaim, renderMarkdown } from "llm-regression-kit";
 
 const report = evaluateCases(cases);
 const comparison = compareBaseline(report, baselineReport);

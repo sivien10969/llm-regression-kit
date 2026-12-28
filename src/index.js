@@ -10,6 +10,7 @@ const SUPPORTED_ASSERTIONS = new Set([
   "served_matches_requested",
   "billed_matches_served",
   "model_receipt_complete",
+  "claim_matches_result",
 ]);
 
 function isPlainObject(value) {
@@ -146,7 +147,30 @@ function aliasSet(assertion) {
   return new Set(assertion.aliases.map((a) => a.trim()));
 }
 
-export function evaluateAssertion(testCase, assertion) {
+
+// Outcome claim: what the agent *said* happened vs what deterministic
+// assertions verify. A run can report success while its own checks fail
+// (false success); that gap is invisible if you only store the claim or
+// only store the assertions. Missing/unknown claims never count as a pass.
+const SUCCESS_CLAIMS = new Set(["success", "succeeded", "pass", "passed", "completed", "complete", "done", "ok"]);
+const FAILURE_CLAIMS = new Set(["failure", "failed", "fail", "error", "errored"]);
+
+export function outcomeClaim(testCase, verifiedPassed) {
+  const raw = stringField(testCase, ["claimed_status", "claimedStatus", "agent_claimed_status"]);
+  if (!raw) return undefined;
+  const claimed = raw.toLowerCase();
+  const claimedSuccess = SUCCESS_CLAIMS.has(claimed) ? true : FAILURE_CLAIMS.has(claimed) ? false : null;
+  const verified = typeof verifiedPassed === "boolean" ? verifiedPassed : null;
+  return {
+    claimed,
+    claimedSuccess,
+    verified,
+    falseSuccess: claimedSuccess === true && verified === false,
+    falseFailure: claimedSuccess === false && verified === true,
+  };
+}
+
+export function evaluateAssertion(testCase, assertion, context) {
   if (!isPlainObject(assertion) || !SUPPORTED_ASSERTIONS.has(assertion.type)) {
     throw new TypeError(`Unsupported assertion type: ${assertion?.type ?? "<missing>"}`);
   }
@@ -288,6 +312,32 @@ export function evaluateAssertion(testCase, assertion) {
         receipt ?? null,
       );
     }
+
+    case "claim_matches_result": {
+      const verified = context?.verifiedPassed;
+      const claim = outcomeClaim(testCase, verified);
+      if (!claim) {
+        return result(assertion.type, false, "claimed_status is missing; cannot check the agent's claim against verified assertions", "claimed_status present", null);
+      }
+      if (claim.claimedSuccess === null) {
+        return result(assertion.type, false, `claimed_status "${claim.claimed}" is not a known success/failure claim`, "success|failure", claim.claimed);
+      }
+      if (typeof verified !== "boolean") {
+        return result(assertion.type, false, "claim_matches_result needs at least one other assertion in the case to verify against", ">=1 verified assertion", claim);
+      }
+      const passed = claim.claimedSuccess === verified;
+      return result(
+        assertion.type,
+        passed,
+        passed
+          ? `claimed ${claim.claimed} matches verified ${verified ? "pass" : "fail"}`
+          : claim.falseSuccess
+            ? `false success: agent claimed ${claim.claimed} but verified assertions failed`
+            : `false failure: agent claimed ${claim.claimed} but verified assertions passed`,
+        verified ? "success" : "failure",
+        claim.claimed,
+      );
+    }
     default:
       throw new TypeError(`Unsupported assertion type: ${assertion.type}`);
   }
@@ -300,7 +350,13 @@ export function evaluateCase(testCase, index = 0) {
     throw new TypeError(`Case ${testCase.id ?? index + 1} must contain at least one assertion`);
   }
 
-  const assertions = testCase.assertions.map((assertion) => evaluateAssertion(testCase, assertion));
+  const verifiedAssertions = testCase.assertions.filter((a) => a?.type !== "claim_matches_result");
+  const verifiedPassed = verifiedAssertions.length
+    ? verifiedAssertions.every((assertion) => evaluateAssertion(testCase, assertion).passed)
+    : undefined;
+  const assertions = testCase.assertions.map((assertion) =>
+    evaluateAssertion(testCase, assertion, { verifiedPassed }),
+  );
   const evaluated = {
     id: String(testCase.id ?? `case-${index + 1}`),
     passed: assertions.every((assertion) => assertion.passed),
@@ -308,6 +364,8 @@ export function evaluateCase(testCase, index = 0) {
   };
   const receipt = modelReceipt(testCase);
   if (receipt) evaluated.modelReceipt = receipt;
+  const claim = outcomeClaim(testCase, verifiedPassed);
+  if (claim) evaluated.outcomeClaim = claim;
   return evaluated;
 }
 
@@ -329,6 +387,21 @@ export function evaluateCases(cases) {
       billedMismatches: receipts.filter((testCase) => testCase.modelReceipt.billedMismatch)
         .length,
       missingServed: receipts.filter((testCase) => !testCase.modelReceipt.served).length,
+    };
+  }
+  const claims = evaluated.filter((testCase) => testCase.outcomeClaim);
+  if (claims.length > 0) {
+    const claimedSuccess = claims.filter((c) => c.outcomeClaim.claimedSuccess === true).length;
+    const falseSuccess = claims.filter((c) => c.outcomeClaim.falseSuccess).length;
+    summary.claims = {
+      withClaim: claims.length,
+      claimedSuccess,
+      falseSuccess,
+      falseFailure: claims.filter((c) => c.outcomeClaim.falseFailure).length,
+      unknownClaims: claims.filter((c) => c.outcomeClaim.claimedSuccess === null).length,
+      // Denominator is claimed successes, not all cases: "of the runs that
+      // said they succeeded, how many actually failed verification?"
+      falseSuccessRate: claimedSuccess === 0 ? null : falseSuccess / claimedSuccess,
     };
   }
   return { version: 1, summary, cases: evaluated };
@@ -431,6 +504,31 @@ export function renderMarkdown(report, comparison) {
       const receipt = testCase.modelReceipt;
       lines.push(
         `| ${escapeCell(testCase.id)} | ${escapeCell(receipt.requested ?? "-")} | ${escapeCell(receipt.served ?? "-")} | ${escapeCell(receipt.billed ?? "-")} |`,
+      );
+    }
+    lines.push("");
+  }
+
+  if (summary.claims) {
+    const claims = summary.claims;
+    lines.push(
+      "## Outcome claims",
+      "",
+      `- Cases with a claimed_status: ${claims.withClaim}/${summary.total}`,
+      `- Claimed success: ${claims.claimedSuccess}`,
+      `- False successes (claimed success, verification failed): ${claims.falseSuccess}` +
+        (claims.falseSuccessRate === null ? "" : ` (${(claims.falseSuccessRate * 100).toFixed(1)}% of claimed successes)`),
+      `- False failures (claimed failure, verification passed): ${claims.falseFailure}`,
+      `- Unknown claims: ${claims.unknownClaims}`,
+      "",
+      "| Case | Claimed | Verified |",
+      "| --- | --- | --- |",
+    );
+    for (const testCase of report.cases) {
+      if (!testCase.outcomeClaim) continue;
+      const claim = testCase.outcomeClaim;
+      lines.push(
+        `| ${escapeCell(testCase.id)} | ${escapeCell(claim.claimed)} | ${claim.verified === null ? "-" : claim.verified ? "pass" : "FAIL"} |`,
       );
     }
     lines.push("");

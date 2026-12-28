@@ -2,7 +2,7 @@
   "bin": {
     "llm-regression": "./src/cli.js"
   },
-  "description": "Zero-dependency deterministic regression evaluation for LLM outputs, including model-identity receipts (requested vs served vs billed).",
+  "description": "Zero-dependency deterministic regression evaluation for LLM outputs, including model-identity receipts (requested vs served vs billed) and false-success detection (claimed vs verified outcome).",
   "engines": {
     "node": ">=20"
   },
@@ -20,15 +20,17 @@
     "structured-output",
     "ci",
     "model-identity",
-    "llm-routing"
+    "llm-routing",
+    "false-success"
   ],
   "license": "Apache-2.0",
   "name": "llm-regression-kit",
   "scripts": {
     "example": "node ./src/cli.js examples/cases.jsonl --baseline examples/baseline.json --json /tmp/llm-regression-report.json --md /tmp/llm-regression-report.md",
     "test": "node --test",
-    "example:identity": "node ./src/cli.js examples/model-identity.jsonl --md -"
+    "example:identity": "node ./src/cli.js examples/model-identity.jsonl --md -",
+    "example:claims": "node ./src/cli.js examples/false-success.jsonl --md -"
   },
   "type": "module",
-  "version": "0.2.0"
+  "version": "0.3.0"
 }
