@@ -1,6 +1,54 @@
 # LLM Regression Kit
 
-Zero-dependency deterministic regression evaluation for LLM outputs. Record model outputs once, assert the behavior that matters, and fail CI when quality, latency, or cost regresses.
+[![CI](https://github.com/sivien10969/llm-regression-kit/actions/workflows/ci.yml/badge.svg)](https://github.com/sivien10969/llm-regression-kit/actions/workflows/ci.yml)
+[![npm](https://img.shields.io/npm/v/llm-regression-kit.svg)](https://www.npmjs.com/package/llm-regression-kit)
+[![license](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![node](https://img.shields.io/badge/node-%3E%3D20-brightgreen.svg)](package.json)
+
+**Your agent said "refund issued." The output says "payment declined."**
+This kit catches that gap in CI — deterministically, offline, with no model
+calls and no API key.
+
+Record model outputs once, assert the behavior that matters, and fail CI when
+quality, latency, cost, model identity, or the agent's own success claim
+regresses.
+
+**12 assertion types · 21 tests · zero dependencies · Node 20+ · runs offline**
+
+## Start here
+
+| You want to catch… | Use | Jump to |
+| --- | --- | --- |
+| Agent claims success, output proves otherwise | `claimed_status` + `claim_matches_result` | [False-success detection](#false-success-detection-claimed-vs-verified) |
+| Gateway silently serves (and bills) a different model | requested / served / billed receipts | [Model-identity receipts](#model-identity-receipts) |
+| Prompt or model change breaks old cases | saved outputs + baseline diff | [Quickstart](#quickstart) |
+
+## See it fail (30 seconds)
+
+```bash
+git clone https://github.com/sivien10969/llm-regression-kit.git
+cd llm-regression-kit
+npm run example:claims
+```
+
+Real output from the bundled example (synthetic cases, exits `1` by design):
+
+```text
+- Claimed success: 2
+- False successes (claimed success, verification failed): 1 (50.0% of claimed successes)
+- False failures (claimed failure, verification passed): 1
+
+| refund-claimed-not-issued | success | FAIL |
+```
+
+## Why not just…
+
+| Approach | What it misses |
+| --- | --- |
+| Eyeball a few outputs after each prompt change | The case that broke is never the one you looked at |
+| LLM-as-judge on every run | Non-deterministic, costs tokens, and the judge can share the agent's blind spot |
+| Trust the agent's `status: success` | That is exactly the claim that needs verifying |
+| **This kit** | Deterministic assertions over recorded outputs; missing evidence fails, never passes |
 
 ## Why
 
